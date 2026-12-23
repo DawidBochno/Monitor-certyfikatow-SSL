@@ -38,7 +38,7 @@ KOLUMNY = ["Status", "Adres", "Dni do wygaśnięcia", "Ważny do (UTC)", "Ważny
            "Podmiot (CN)", "Wystawca", "SAN", "Uwagi"]
 # kody weryfikacji OpenSSL -> opis (bez polskich znakow: trafia tez do konsoli)
 KODY = {10: "certyfikat wygasl", 9: "certyfikat jeszcze niewazny", 18: "samopodpisany",
-        19: "samopodpisany w lancuchu", 20: "niezaufany wystawca (brak certyfikatu posredniego?)",
+        19: "samopodpisany w lancuchu", 20: "niezaufany wystawca (brak posredniego albo CA w magazynie Windows)",
         21: "niezaufany wystawca (niepelny lancuch)", 62: "niezgodna nazwa", 64: "niezgodna nazwa (IP)"}
 
 # ---------------------------------------------------------------- adresy ----
@@ -94,6 +94,8 @@ def wczytaj_adresy(tekst):
 def czytaj_plik(sciezka):
     with open(sciezka, "rb") as f:
         b = f.read()
+    if b[:2] in (b"\xff\xfe", b"\xfe\xff"):  # Excel "Tekst Unicode", PowerShell 5.1 ">"
+        return b.decode("utf-16", "replace")
     try:
         return b.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -215,6 +217,7 @@ def sortuj(wyniki):
 def raport(wyniki, out_dir, prog, teraz):
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
     from openpyxl.utils import get_column_letter
 
     wb = Workbook()
@@ -225,10 +228,11 @@ def raport(wyniki, out_dir, prog, teraz):
         c.font = Font(bold=True)
         c.fill = PatternFill("solid", start_color="DDEBF7")
     for w in wyniki:
-        ws.append([w["status"], w["adres"], w["dni"],
-                   w["do"].replace(tzinfo=None) if w["do"] else None,
-                   w["od"].replace(tzinfo=None) if w["od"] else None,
-                   w["cn"], w["wystawca"], w["san"], w["uwagi"]])
+        wiersz = [w["status"], w["adres"], w["dni"],
+                  w["do"].replace(tzinfo=None) if w["do"] else None,
+                  w["od"].replace(tzinfo=None) if w["od"] else None,
+                  w["cn"], w["wystawca"], w["san"], w["uwagi"]]
+        ws.append([ILLEGAL_CHARACTERS_RE.sub("", v) if isinstance(v, str) else v for v in wiersz])
         ws.cell(ws.max_row, 1).fill = PatternFill("solid", start_color=KOLORY[w["status"]])
         for k in (4, 5):
             ws.cell(ws.max_row, k).number_format = "yyyy-mm-dd hh:mm"
@@ -255,7 +259,8 @@ def raport(wyniki, out_dir, prog, teraz):
     if z_data:
         n = z_data[0]  # wyniki sa posortowane
         p.append([])
-        p.append(["Najbliższe wygaśnięcie", "%s (%s dni, %s)" % (n["adres"], n["dni"], n["do"].strftime("%Y-%m-%d"))])
+        p.append(["Najbliższe wygaśnięcie", ILLEGAL_CHARACTERS_RE.sub("", "%s (%s dni, %s)" % (
+            n["adres"], n["dni"], n["do"].strftime("%Y-%m-%d")))])
     p.column_dimensions["A"].width = 26
     p.column_dimensions["B"].width = 60
     for r in p.iter_rows(max_col=1):
@@ -274,6 +279,8 @@ def run(tekst, out_dir, prog=PROG, timeout=TIMEOUT, log=print, po_wyniku=None, *
     adresy = wczytaj_adresy(tekst)
     if not adresy:
         raise ValueError("brak adresow do sprawdzenia")
+    if not 0 < timeout <= 600:
+        raise ValueError("limit czasu: od 1 do 600 sekund")
     log("Sprawdzam %d adresow (limit %s s, prog %d dni)..." % (len(adresy), timeout, prog))
     teraz = datetime.datetime.now(datetime.timezone.utc)
     wyniki = sprawdz_liste(adresy, timeout, prog, po_wyniku, teraz=teraz, **kw)
@@ -614,6 +621,26 @@ def selftest():
             for stop in stopy:
                 stop()
             martwy.close()
+
+    # --- UTF-16, znaki sterujace w raporcie, zly limit czasu
+    tmp2 = tempfile.mkdtemp()
+    u16 = os.path.join(tmp2, "u16.txt")
+    with open(u16, "w", encoding="utf-16") as f:
+        f.write("a.pl\nb.pl:8443\n")
+    assert [a[1:] for a in wczytaj_adresy(czytaj_plik(u16))] == [("a.pl", 443), ("b.pl", 8443)]
+    zly = sprawdz("x\x00y\x07", None, 0)
+    zly.update(dni=1, do=datetime.datetime.now(), cn="c\x01n", status="OK")
+    plik = raport([zly], tmp2, 30, datetime.datetime.now())
+    from openpyxl import load_workbook
+    ws = load_workbook(plik)["Certyfikaty"]
+    assert ws["B2"].value == "xy" and ws["F2"].value == "cn", (ws["B2"].value, ws["F2"].value)
+    for t_zly in (0, -1, float("nan"), 1e9):
+        try:
+            run("a.pl", tmp2, 30, t_zly, lambda m: None)
+        except ValueError as e:
+            assert "limit czasu" in str(e)
+        else:
+            raise AssertionError("limit %s przyjety" % t_zly)
 
     import aktualizacja
     aktualizacja.selftest()

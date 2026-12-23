@@ -72,6 +72,10 @@ zwykle kilkanaście sekund (najwięcej czasu zajmują adresy, które nie odpowia
   uda z powodu certyfikatu, **drugie połączenie bez weryfikacji** tylko po to, by odczytać daty.
 - Pola certyfikatu dekoduje **asn1crypto** (czysty Python, mała biblioteka): `ssl` nie umie
   zdekodować certyfikatu, którego nie zweryfikował.
+- Uwaga „brak pośredniego albo CA w magazynie Windows”: Python ufa tylko certyfikatom głównym, które **już są**
+  w magazynie Windows. Świeży system lub serwer dogrywa je dopiero, gdy potrzebuje ich przeglądarka, więc poprawna
+  strona może tam dostać tę uwagę — sprawdź ją na komputerze używanym do przeglądania sieci. Daty i status są poprawne.
+- Pliki z adresami: UTF-8, UTF-16 albo Windows-1250.
 - Sprawdzany jest **certyfikat serwera**, nie cały łańcuch; daty certyfikatów pośrednich nie są
   kontrolowane. Starsze serwery tylko z TLS 1.0/1.1 zgłoszą błąd TLS.
 - Serwery z SNI (wiele witryn pod jednym IP) odpowiadają właściwym certyfikatem tylko przy podaniu **nazwy**,
